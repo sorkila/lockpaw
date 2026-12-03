@@ -9,10 +9,13 @@ struct GeneralSettingsPane: View {
     @AppStorage(HotkeyConfig.requireAuthenticationToUnlockKey) private var requiresAuthentication = HotkeyConfig.defaultRequireAuthenticationToUnlock
     @AppStorage(Constants.lidClosedModeKey) private var lidClosedMode = false
     @AppStorage(Constants.unlockWithMacKey) private var unlockWithMac = false
+    @AppStorage(AgentSleepPolicy.enabledKey) private var sleepWhenAgentsFinish = false
+    @AppStorage(AgentSleepPolicy.delayKey) private var sleepWhenAgentsFinishDelay = AgentSleepPolicy.defaultDelayMinutes
     @AppStorage("launchAtLogin") private var launchAtLogin = false
     @AppStorage(Constants.showMenuBarIconKey) private var showMenuBarIcon = true
 
     @ObservedObject private var lidSleep = LidSleepController.shared
+    @ObservedObject private var activityHooks = ActivityHookSetup.shared
     @State private var accessibilityGranted = AccessibilityChecker.isEnabled
 
     /// Accessibility can be granted in System Settings at any moment; poll while visible.
@@ -55,6 +58,27 @@ struct GeneralSettingsPane: View {
                     } label: {
                         SettingLabel("Helper", detail: lidSleep.lastError ?? lidHelperDetail)
                     }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { sleepWhenAgentsFinish },
+                    set: { enabled in
+                        sleepWhenAgentsFinish = enabled
+                        activityHooks.apply(enabled: enabled)
+                    }
+                )) {
+                    SettingLabel(
+                        "Sleep when agents finish",
+                        detail: activityHooks.failure ?? "Sleeps once every Claude Code and Gemini CLI turn is done. A running command or an agent waiting for you keeps it awake. Other agents, and background shells or agents that outlive a turn, aren't seen."
+                    )
+                }
+                .disabled(activityHooks.isRunning)
+
+                if sleepWhenAgentsFinish {
+                    Picker("After", selection: $sleepWhenAgentsFinishDelay) {
+                        ForEach(AgentSleepPolicy.delayOptions, id: \.self) { Text("\($0) min").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 Toggle(isOn: $unlockWithMac) {

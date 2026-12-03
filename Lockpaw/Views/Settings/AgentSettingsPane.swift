@@ -190,48 +190,23 @@ struct AgentSettingsPane: View {
         }
     }
 
-    /// Runs the bundled `lockpaw` CLI off the main thread. A ⚠️ on stdout with exit 0 (a
-    /// Codex `notify` it can't safely edit) counts as a failure, so the button never
-    /// claims a write that didn't happen.
+    /// Runs the bundled `lockpaw` CLI (`BundledCLI`) and records the outcome under `mark`.
     private func run(_ arguments: [String], mark: String, treatWarningAsFailure: Bool = true) {
         if results[mark] == .running { return }
-        guard let cli = Bundle.main.sharedSupportURL?.appendingPathComponent("lockpaw"),
-              FileManager.default.isExecutableFile(atPath: cli.path) else {
-            results[mark] = .failure("The bundled lockpaw tool is missing. Reinstall Lockpaw.")
-            return
-        }
         results[mark] = .running
         let startedAt = Date()
         Task.detached {
-            let process = Process()
-            process.executableURL = cli
-            process.arguments = arguments
-            let stdout = Pipe()
-            let stderr = Pipe()
-            process.standardOutput = stdout
-            process.standardError = stderr
-
-            let result: SetupResult
-            do {
-                try process.run()
-                process.waitUntilExit()
-                let out = String(data: stdout.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                let err = String(data: stderr.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                if process.terminationStatus != 0 {
-                    result = .failure(err.trimmingCharacters(in: .whitespacesAndNewlines))
-                } else if treatWarningAsFailure, out.contains("⚠️") {
-                    result = .failure(out.trimmingCharacters(in: .whitespacesAndNewlines))
-                } else {
-                    result = .success
-                }
-            } catch {
-                result = .failure(error.localizedDescription)
-            }
+            let outcome = await BundledCLI.run(arguments, treatWarningAsFailure: treatWarningAsFailure)
             // The CLI finishes in milliseconds; hold the spinner briefly so success reads
             // as an event rather than a flicker.
             let elapsed = Date().timeIntervalSince(startedAt)
             if elapsed < Constants.Timing.agentSetupMinSpin {
                 try? await Task.sleep(nanoseconds: UInt64((Constants.Timing.agentSetupMinSpin - elapsed) * 1_000_000_000))
+            }
+            let result: SetupResult
+            switch outcome {
+            case .success: result = .success
+            case .failure(let message): result = .failure(message)
             }
             await MainActor.run {
                 results[mark] = result
@@ -239,6 +214,9 @@ struct AgentSettingsPane: View {
                 if mark != "cli", result == .success { results["cli"] = .success }
                 // The presence setup writes the Claude hook too.
                 if mark == Self.presenceMark, result == .success { results["claude"] = .success }
+                if result == .success, arguments.first == "install-hook", arguments.count == 2 {
+                    ActivityHookSetup.shared.agentConnected(arguments[1])
+                }
             }
         }
     }

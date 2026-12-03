@@ -26,6 +26,104 @@ enum AgentHookConfig {
         command.contains("lockpaw") && command.contains("ping")
     }
 
+    static let claudeActivityEvents = ["UserPromptSubmit", "PreToolUse", "PostToolUse", "SessionEnd"]
+    static let geminiActivityEvents = ["BeforeAgent", "BeforeTool", "AfterTool", "SessionEnd"]
+    static let geminiActivityTimeoutMilliseconds = 3000
+
+    /// The `lockpaw activity` hooks behind "Sleep when agents finish", for the agents that
+    /// say when a turn starts and when a tool call opens and closes. They only exist while
+    /// the setting is on, since they run a lockpaw process on every tool call. None of them
+    /// may hold up the agent: Claude Code runs them in the background (`async`), and Gemini
+    /// CLI, which has no background hooks, gives up on one after a short `timeout`. A report
+    /// lost or delivered out of order only keeps the Mac awake longer, the safe side.
+    struct ActivityHooks {
+        let events: [String]
+        let command: String
+        let hookFields: [String: Any]
+
+        func isOwnCommand(_ candidate: String) -> Bool { candidate == command }
+    }
+
+    static func activityCommand(agent: String) -> String {
+        "\"$HOME/.local/bin/lockpaw\" activity --agent \(agent)"
+    }
+
+    static func activityHooks(for agent: String) -> ActivityHooks? {
+        switch agent {
+        case "claude":
+            return ActivityHooks(
+                events: claudeActivityEvents,
+                command: activityCommand(agent: agent),
+                hookFields: ["async": true]
+            )
+        case "gemini":
+            return ActivityHooks(
+                events: geminiActivityEvents,
+                command: activityCommand(agent: agent),
+                hookFields: ["timeout": geminiActivityTimeoutMilliseconds]
+            )
+        default:
+            return nil
+        }
+    }
+
+    /// Adds the activity hooks, or brings an existing install up to date. Only a hook whose
+    /// command is exactly Lockpaw's is ever touched.
+    static func mergingActivityHooks(into root: [String: Any], _ hooks: ActivityHooks) -> [String: Any] {
+        mergingPingHook(
+            into: root, events: hooks.events, command: hooks.command,
+            hookFields: hooks.hookFields, isOwnCommand: hooks.isOwnCommand
+        )
+    }
+
+    /// Takes the activity hooks out again. Matches the exact command, so a hook of the
+    /// user's own that happens to mention lockpaw and activity stays.
+    static func removingActivityHooks(from root: [String: Any], _ hooks: ActivityHooks) -> [String: Any] {
+        removingHooks(from: root, events: hooks.events, isOwnCommand: hooks.isOwnCommand)
+    }
+
+    static func containsActivityHooks(in root: [String: Any], _ hooks: ActivityHooks) -> Bool {
+        containsHook(in: root, isOwnCommand: hooks.isOwnCommand)
+    }
+
+    /// Whether a Claude-style config already runs one of lockpaw's hooks — for the ping,
+    /// "is this agent connected?".
+    static func containsHook(in root: [String: Any], isOwnCommand: (String) -> Bool = isLockpawPingCommand) -> Bool {
+        guard let hooks = root["hooks"] as? [String: Any] else { return false }
+        return hooks.values.contains { value in
+            (value as? [[String: Any]] ?? []).contains { group in
+                (group["hooks"] as? [[String: Any]] ?? []).contains { hook in
+                    (hook["command"] as? String).map(isOwnCommand) ?? false
+                }
+            }
+        }
+    }
+
+    /// Take lockpaw's own hooks out of a Claude-style `hooks` object, leaving every foreign
+    /// hook where it was. A group left empty goes, then an event left empty, then `hooks`.
+    static func removingHooks(
+        from root: [String: Any],
+        events: [String],
+        isOwnCommand: (String) -> Bool
+    ) -> [String: Any] {
+        var root = root
+        guard var hooks = root["hooks"] as? [String: Any] else { return root }
+        for event in events {
+            guard let groups = hooks[event] as? [[String: Any]] else { continue }
+            let kept: [[String: Any]] = groups.compactMap { group in
+                guard let inner = group["hooks"] as? [[String: Any]] else { return group }
+                let remaining = inner.filter { !((($0["command"] as? String).map(isOwnCommand)) ?? false) }
+                guard !remaining.isEmpty else { return nil }
+                var group = group
+                group["hooks"] = remaining
+                return group
+            }
+            hooks[event] = kept.isEmpty ? nil : kept
+        }
+        root["hooks"] = hooks.isEmpty ? nil : hooks
+        return root
+    }
+
     /// Merge a lockpaw ping into a Claude Code-style `hooks` object — the schema Gemini
     /// CLI adopted too: each event maps to an array of groups, each group holding a
     /// `hooks` array of {type, command} entries. Upgrades any existing lockpaw entry in
@@ -38,7 +136,8 @@ enum AgentHookConfig {
         events: [String],
         command: String,
         matchers: [String: String] = [:],
-        hookFields: [String: Any] = [:]
+        hookFields: [String: Any] = [:],
+        isOwnCommand: (String) -> Bool = isLockpawPingCommand
     ) -> [String: Any] {
         var root = root
         var hooks = root["hooks"] as? [String: Any] ?? [:]
@@ -49,7 +148,7 @@ enum AgentHookConfig {
                 guard var inner = groups[g]["hooks"] as? [[String: Any]] else { continue }
                 var ownsGroup = !inner.isEmpty
                 for h in inner.indices {
-                    if let cmd = inner[h]["command"] as? String, isLockpawPingCommand(cmd) {
+                    if let cmd = inner[h]["command"] as? String, isOwnCommand(cmd) {
                         inner[h]["command"] = command
                         inner[h].merge(hookFields) { _, new in new }
                         present = true
