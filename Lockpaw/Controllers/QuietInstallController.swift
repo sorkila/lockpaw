@@ -109,6 +109,15 @@ private final class LiveQuietInstallEnvironment: QuietInstallEnvironment {
     var passwordEntryOpen: Bool { LockStatus.shared.passwordEntryOpen }
     var authenticating: Bool { LockStatus.shared.authenticating }
     var lidSleepHeld: Bool { LidSleepController.shared.sleepHeld }
+
+    /// Settings, onboarding and Sparkle's dialogs are titled windows; the supporter card is
+    /// a panel. The menu bar item's own window is always there and doesn't count.
+    var windowOpen: Bool {
+        NSApp.windows.contains { window in
+            window.isVisible && window.className != "NSStatusBarWindow"
+                && (window.styleMask.contains(.titled) || window is NSPanel)
+        }
+    }
     var macOSLocked: Bool { SystemSession.isScreenLocked }
     var lockpawUnlockedAt: Date? { LockStatus.shared.unlockedAt }
 

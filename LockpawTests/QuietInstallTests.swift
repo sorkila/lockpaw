@@ -12,6 +12,7 @@ final class QuietInstallTests: XCTestCase {
             passwordEntryOpen: false,
             authenticating: false,
             lidSleepHeld: false,
+            windowOpen: false,
             macOSLocked: false,
             secondsIdle: 3600,
             secondsSinceLockpawUnlock: nil,
@@ -56,6 +57,14 @@ final class QuietInstallTests: XCTestCase {
         var s = quiet()
         s.lidSleepHeld = true
         XCTAssertEqual(QuietInstallPolicy.decide(s), .wait(.lidSleepHeld))
+    }
+
+    func testNeverWhileALockpawWindowIsOpen() {
+        var s = quiet()
+        s.windowOpen = true
+        XCTAssertEqual(QuietInstallPolicy.decide(s), .wait(.windowOpen))
+        s.secondsSinceSessionReturn = 30
+        XCTAssertEqual(QuietInstallPolicy.decide(s), .wait(.windowOpen), "after a wake")
     }
 
     func testRespectsTheInstallSwitch() {
@@ -107,6 +116,7 @@ final class QuietInstallTests: XCTestCase {
         var passwordEntryOpen = false
         var authenticating = false
         var lidSleepHeld = false
+        var windowOpen = false
         var macOSLocked = false
         var idle: TimeInterval = 0
         var lockpawUnlockedAt: Date?
@@ -131,6 +141,17 @@ final class QuietInstallTests: XCTestCase {
 
     private func offer() {
         scheduler.offer(version: "1.8.0") { [weak self] in self?.installs += 1 }
+    }
+
+    func testInstallsOnceSettingsCloses() {
+        offer()
+        env.idle = 3600
+        env.windowOpen = true
+        XCTAssertFalse(scheduler.evaluate())
+        XCTAssertEqual(installs, 0)
+        env.windowOpen = false
+        XCTAssertTrue(scheduler.evaluate())
+        XCTAssertEqual(installs, 1)
     }
 
     func testNothingToInstallWithoutAnOffer() {

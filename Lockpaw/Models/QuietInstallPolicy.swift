@@ -13,7 +13,9 @@ import Foundation
 /// Never while the screen is guarded: a relaunch would take the cover down. Never while the
 /// lid-closed helper holds sleep off, the lock-screen password field is open or a password
 /// is being checked (all of which also mean "guarded" today; they are checked on their own
-/// so a later change to the lock flow can't open a gap here).
+/// so a later change to the lock flow can't open a gap here). Never while Settings or
+/// another Lockpaw window is open: a relaunch would close it under the user's hands, or
+/// lose what they left open to come back to.
 enum QuietInstallPolicy {
     /// Nobody has touched the keyboard, pointer or trackpad for this long.
     static let idleThreshold: TimeInterval = 10 * 60
@@ -33,6 +35,8 @@ enum QuietInstallPolicy {
         var passwordEntryOpen: Bool
         var authenticating: Bool
         var lidSleepHeld: Bool
+        /// Settings, onboarding, the supporter card or an update dialog is on screen.
+        var windowOpen: Bool
         /// The macOS lock screen is up, read from the window server.
         var macOSLocked: Bool
         /// Seconds since the last keyboard, pointer or trackpad event in this session.
@@ -54,6 +58,7 @@ enum QuietInstallPolicy {
         case guarded
         case passwordEntry
         case lidSleepHeld
+        case windowOpen
         case justUnlocked
         case inUse
     }
@@ -68,6 +73,7 @@ enum QuietInstallPolicy {
         guard s.lockState == .unlocked else { return .wait(.guarded) }
         guard !s.passwordEntryOpen, !s.authenticating else { return .wait(.passwordEntry) }
         guard !s.lidSleepHeld else { return .wait(.lidSleepHeld) }
+        guard !s.windowOpen else { return .wait(.windowOpen) }
         if let sinceUnlock = s.secondsSinceLockpawUnlock, sinceUnlock < settleAfterUnlock {
             return .wait(.justUnlocked)
         }
@@ -92,6 +98,8 @@ protocol QuietInstallEnvironment: AnyObject {
     var passwordEntryOpen: Bool { get }
     var authenticating: Bool { get }
     var lidSleepHeld: Bool { get }
+    /// One of Lockpaw's own windows is on screen.
+    var windowOpen: Bool { get }
     var macOSLocked: Bool { get }
     var secondsIdle: TimeInterval { get }
     /// When Lockpaw last went from guarded to unlocked, nil if never this run.
@@ -154,6 +162,7 @@ final class QuietInstallScheduler {
             passwordEntryOpen: environment.passwordEntryOpen,
             authenticating: environment.authenticating,
             lidSleepHeld: environment.lidSleepHeld,
+            windowOpen: environment.windowOpen,
             macOSLocked: environment.macOSLocked,
             secondsIdle: environment.secondsIdle,
             secondsSinceLockpawUnlock: environment.lockpawUnlockedAt.map { now.timeIntervalSince($0) },
