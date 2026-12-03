@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Sleep when agents finish** (Settings → General → While locked, off by default). While locked, a few minutes (5, 15 or 30) after every Claude Code and Gemini CLI session has finished its turn, Lockpaw puts the Mac to sleep, lifting lid-closed mode first. A session that is running a command (a build, a test run, a subagent) or waiting for your approval keeps the Mac awake, for hours if need be, so the amber glow is never put to sleep. The Mac stays locked, and after a wake it sleeps on its own schedule again until an agent starts working. Moving the mouse or typing at the lock screen restarts the wait. Lockpaw only waits for agents that say when a turn *starts*: Codex, Cursor, Copilot and Aider only report when they finish, and background shells and agents that carry on after a turn ends aren't seen either. A lock with nothing Lockpaw can track never sleeps. Turning it on adds `lockpaw activity` hooks to the Claude Code and Gemini CLI configs that already ping Lockpaw (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `SessionEnd`; Gemini's `BeforeAgent`, `BeforeTool`, `AfterTool`, `SessionEnd`), and turning it off removes them, since they run on every tool call. They never hold up the agent (Claude Code runs them in the background, Gemini CLI gives up on one after 3 seconds), send only the agent, the event and the session id, and never glow the screen. Only Lockpaw's own hook command is ever changed or removed. From a terminal: `lockpaw install-hook claude --activity` / `lockpaw remove-hook claude --activity`.
+
 ### Fixed
 
 - Settings on macOS 26: the top of each pane is no longer hidden under a blurred band below the toolbar. The first rows of General, Lock Screen, Agents and About show in full.

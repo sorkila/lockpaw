@@ -103,6 +103,7 @@ targets:
       - path: Lockpaw/Models/AgentHookConfig.swift
       - path: Lockpaw/Models/CodexConfig.swift
       - path: Lockpaw/Models/ClaudePresence.swift
+      - path: Lockpaw/Models/AgentActivity.swift
     settings:
       base:
         PRODUCT_NAME: lockpaw
