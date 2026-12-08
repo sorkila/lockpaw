@@ -4,6 +4,7 @@
 
 ### Changed
 
+- With automatic installs on, a downloaded update now installs and reopens Lockpaw at a quiet moment: after 10 minutes with nobody at the keyboard, or just after your Mac wakes or unlocks. It used to wait until you quit Lockpaw, which could take days, and Lockpaw checked for nothing newer meanwhile. It never happens while your screen is covered or while Settings or another Lockpaw window is open.
 - If you use Lockpaw only to cover your screen, with no agents connected, the supporter card can now find you too: after 20 locks and two weeks. It's the same card, shown once ever, and it doesn't mention agents you don't have. Nothing in Lockpaw is gated, and that doesn't change.
 
 ### Fixed
