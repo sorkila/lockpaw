@@ -284,4 +284,111 @@ final class AgentHookConfigTests: XCTestCase {
         XCTAssertEqual(split.own, ["ping", "--agent", "codex", "{\"type\":\"x\"}"])
         XCTAssertEqual(split.chained, [])
     }
+
+    // MARK: - Activity hooks ("Sleep when agents finish")
+
+    private let claudeActivity = AgentHookConfig.activityHooks(for: "claude")!
+    private let geminiActivity = AgentHookConfig.activityHooks(for: "gemini")!
+
+    private func hookEntries(_ root: [String: Any], _ event: String) -> [[String: Any]] {
+        groups(root, event).flatMap { $0["hooks"] as? [[String: Any]] ?? [] }
+    }
+
+    func testActivityHooks_liveBesideThePings_andReRunningNeverDuplicates() {
+        let both = AgentHookConfig.mergingActivityHooks(into: merged([:]), claudeActivity)
+        for event in claudeActivity.events {
+            XCTAssertEqual(groups(both, event).flatMap(commands), [claudeActivity.command], event)
+        }
+        XCTAssertEqual(groups(both, "Stop").flatMap(commands), [command], "the ping hooks are untouched")
+
+        let again = AgentHookConfig.mergingActivityHooks(into: both, claudeActivity)
+        XCTAssertEqual(groups(again, "PostToolUse").flatMap(commands), [claudeActivity.command])
+    }
+
+    func testClaudeActivityHooks_runInTheBackground() {
+        let installed = AgentHookConfig.mergingActivityHooks(into: [:], claudeActivity)
+        for event in claudeActivity.events {
+            XCTAssertEqual(hookEntries(installed, event).first?["async"] as? Bool, true, event)
+            XCTAssertNil(hookEntries(installed, event).first?["timeout"], event)
+        }
+    }
+
+    func testGeminiActivityHooks_giveUpAfterAShortTimeout() {
+        let installed = AgentHookConfig.mergingActivityHooks(into: [:], geminiActivity)
+        for event in geminiActivity.events {
+            XCTAssertEqual(hookEntries(installed, event).first?["timeout"] as? Int, 3000, event)
+            XCTAssertNil(hookEntries(installed, event).first?["async"], event)
+        }
+        XCTAssertGreaterThan(AgentHookConfig.geminiActivityTimeoutMilliseconds, 2000,
+                             "longer than the CLI's own 2s stdin deadline, so a slow payload still reports")
+    }
+
+    func testAnEarlierInstall_isBroughtUpToDateInPlace() {
+        let synchronous: [String: Any] = ["hooks": ["PreToolUse": [
+            ["hooks": [["type": "command", "command": claudeActivity.command]]],
+        ]]]
+        let upgraded = AgentHookConfig.mergingActivityHooks(into: synchronous, claudeActivity)
+        XCTAssertEqual(hookEntries(upgraded, "PreToolUse").count, 1)
+        XCTAssertEqual(hookEntries(upgraded, "PreToolUse").first?["async"] as? Bool, true)
+    }
+
+    func testActivityHooks_coverTurnsAndBothEndsOfATool() {
+        XCTAssertEqual(claudeActivity.events, ["UserPromptSubmit", "PreToolUse", "PostToolUse", "SessionEnd"])
+        XCTAssertEqual(geminiActivity.events, ["BeforeAgent", "BeforeTool", "AfterTool", "SessionEnd"])
+        XCTAssertEqual(claudeActivity.command, "\"$HOME/.local/bin/lockpaw\" activity --agent claude")
+        XCTAssertNil(AgentHookConfig.activityHooks(for: "codex"), "Codex only says when a turn finishes")
+    }
+
+    func testOnlyTheExactCommandIsLockpaws() {
+        XCTAssertTrue(claudeActivity.isOwnCommand(claudeActivity.command))
+        for foreign in [
+            "~/bin/log-lockpaw-activity.sh",
+            "lockpaw activity --agent claude",
+            "\"$HOME/.local/bin/lockpaw\" activity --agent claude && notify.sh",
+            geminiActivity.command,
+            "\"$HOME/.local/bin/lockpaw\" ping --agent claude",
+        ] {
+            XCTAssertFalse(claudeActivity.isOwnCommand(foreign), foreign)
+        }
+        XCTAssertFalse(AgentHookConfig.isLockpawPingCommand(claudeActivity.command), "a ping never claims an activity hook")
+    }
+
+    func testConnected_meansAPingHookIsThere() {
+        XCTAssertFalse(AgentHookConfig.containsHook(in: [:]))
+        XCTAssertTrue(AgentHookConfig.containsHook(in: merged([:])))
+        let foreignOnly: [String: Any] = ["hooks": ["Stop": [["hooks": [["type": "command", "command": "say done"]]]]]]
+        XCTAssertFalse(AgentHookConfig.containsHook(in: foreignOnly))
+        XCTAssertFalse(AgentHookConfig.containsActivityHooks(in: merged([:]), claudeActivity))
+    }
+
+    func testRemovingActivityHooks_leavesPingsAndForeignHooks() {
+        let ownLookalike = "~/bin/log-lockpaw-activity.sh"
+        let foreign: [String: Any] = ["model": "x", "hooks": [
+            "PostToolUse": [["matcher": "Edit", "hooks": [["type": "command", "command": "prettier"]]]],
+            "PreToolUse": [["hooks": [
+                ["type": "command", "command": "guard.sh"],
+                ["type": "command", "command": claudeActivity.command],
+            ]]],
+            "SessionEnd": [["hooks": [["type": "command", "command": ownLookalike]]]],
+        ]]
+        let installed = AgentHookConfig.mergingActivityHooks(into: merged(foreign), claudeActivity)
+        let removed = AgentHookConfig.removingActivityHooks(from: installed, claudeActivity)
+
+        XCTAssertFalse(AgentHookConfig.containsActivityHooks(in: removed, claudeActivity))
+        XCTAssertTrue(AgentHookConfig.containsHook(in: removed), "the ping hooks stay")
+        XCTAssertEqual(removed["model"] as? String, "x")
+        XCTAssertEqual(groups(removed, "PostToolUse").flatMap(commands), ["prettier"])
+        XCTAssertEqual(groups(removed, "PostToolUse").first?["matcher"] as? String, "Edit")
+        XCTAssertEqual(groups(removed, "PreToolUse").flatMap(commands), ["guard.sh"], "a shared group keeps its foreign hook")
+        XCTAssertEqual(groups(removed, "SessionEnd").flatMap(commands), [ownLookalike],
+                       "a hook that only mentions lockpaw and activity is the user's")
+        XCTAssertNil((removed["hooks"] as? [String: Any])?["UserPromptSubmit"], "an event left empty goes")
+    }
+
+    func testRemovingTheLastHook_dropsTheHooksKey() {
+        let installed = AgentHookConfig.mergingActivityHooks(into: ["theme": "dark"], geminiActivity)
+        let removed = AgentHookConfig.removingActivityHooks(from: installed, geminiActivity)
+        XCTAssertNil(removed["hooks"])
+        XCTAssertEqual(removed["theme"] as? String, "dark")
+    }
 }

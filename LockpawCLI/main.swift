@@ -36,12 +36,20 @@ func printUsage() {
                                     the payload doesn't. --print shows what would be sent.
                                     -- <command> runs that command next, with the
                                     arguments the agent added (keeps another Codex notify).
+      lockpaw activity              Report that an agent session is working or has ended,
+                                    from a hook payload on stdin. Feeds "Sleep when agents
+                                    finish"; never glows the screen. --print shows it.
       lockpaw install-cli           Symlink this tool into your PATH (~/.local/bin)
       lockpaw install-hook <tool>   Wire up an agent. <tool>: claude | codex | gemini |
                                     cursor | copilot | aider
                                     Add --print to show the snippet without writing it.
                                     claude --presence also sets CLAUDE_CLIENT_PRESENCE_FILE,
                                     so Claude's phone pushes only come while you're away.
+                                    claude | gemini --activity adds only the hooks behind
+                                    "Sleep when agents finish" (--if-connected: only if
+                                    the agent already pings Lockpaw).
+      lockpaw remove-hook <tool> --activity
+                                    Take those activity hooks out again.
       lockpaw --help                Show this help
 
     EXAMPLES:
@@ -106,6 +114,23 @@ func runChainedNotify(_ argv: [String], printOnly: Bool) {
     var cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
     execvp(argv[0], &cArgs)
     fail("Could not run the notify command after Lockpaw (\(argv[0])): \(String(cString: strerror(errno)))")
+}
+
+func sendActivity(arguments: [String], printOnly: Bool) {
+    guard let info = AgentActivity.userInfo(arguments: arguments, stdinPayload: readHookPayload()) else {
+        if printOnly { print("(not an activity event, or no session id: nothing sent)") }
+        return
+    }
+    if printOnly {
+        for key in info.keys.sorted() { print("\(key): \(info[key] ?? "")") }
+        return
+    }
+    DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(AgentActivity.distributedName),
+        object: nil,
+        userInfo: info,
+        deliverImmediately: true
+    )
 }
 
 // MARK: - install-cli
@@ -230,13 +255,24 @@ func requireCLISymlink() {
     }
 }
 
-func claudeStyleSnippet(path: String, events: [String], command: String, matchers: [String: String] = [:]) -> String {
+func claudeStyleSnippet(
+    path: String,
+    events: [String],
+    command: String,
+    matchers: [String: String] = [:],
+    hookFields: [String: Any] = [:]
+) -> String {
     let escaped = command.replacingOccurrences(of: "\"", with: "\\\"")
     let width = events.map(\.count).max() ?? 0
+    let fields = hookFields.keys.sorted().compactMap { key -> String? in
+        guard let data = try? JSONSerialization.data(withJSONObject: hookFields[key] as Any, options: .fragmentsAllowed),
+              let value = String(data: data, encoding: .utf8) else { return nil }
+        return ", \"\(key)\": \(value)"
+    }.joined()
     let lines = events.map { event in
         let padding = String(repeating: " ", count: width - event.count)
         let matcher = matchers[event].map { "\"matcher\": \"\($0)\", " } ?? ""
-        return "    \"\(event)\": \(padding)[{ \(matcher)\"hooks\": [{ \"type\": \"command\", \"command\": \"\(escaped)\" }] }]"
+        return "    \"\(event)\": \(padding)[{ \(matcher)\"hooks\": [{ \"type\": \"command\", \"command\": \"\(escaped)\"\(fields) }] }]"
     }
     return """
     Add to \(path):
@@ -408,13 +444,65 @@ func installGeminiHook(printOnly: Bool) {
     // Gemini CLI adopted Claude Code's hook schema (stable since mid-2026), so the
     // same merge applies. AfterAgent fires once per turn after the final response;
     // Notification fires on system alerts like tool-permission prompts.
-    let url = homeDirectory().appendingPathComponent(".gemini/settings.json")
+    let url = geminiSettingsURL()
     let events = ["Notification", "AfterAgent"]
     let command = shellPingCommand(agent: "gemini")
     if printOnly { print(claudeStyleSnippet(path: url.path, events: events, command: command)); return }
     requireCLISymlink()
     writeJSON(AgentHookConfig.mergingPingHook(into: readJSONObject(at: url), events: events, command: command),
               to: url, label: "Gemini CLI")
+}
+
+func geminiSettingsURL() -> URL {
+    homeDirectory().appendingPathComponent(".gemini/settings.json")
+}
+
+// MARK: - activity hooks ("Sleep when agents finish")
+
+func activityTarget(_ tool: String) -> (url: URL, label: String, hooks: AgentHookConfig.ActivityHooks)? {
+    guard let hooks = AgentHookConfig.activityHooks(for: tool) else { return nil }
+    switch tool {
+    case "claude": return (claudeConfigDirectory().appendingPathComponent("settings.json"), "Claude Code", hooks)
+    case "gemini": return (geminiSettingsURL(), "Gemini CLI", hooks)
+    default: return nil
+    }
+}
+
+/// Settings runs this when "Sleep when agents finish" is ticked, with --if-connected so an
+/// agent that has no Lockpaw ping hook gets no config written, and `remove-hook --activity`
+/// when it is cleared.
+func installActivityHooks(tool: String, printOnly: Bool, ifConnected: Bool) {
+    guard let target = activityTarget(tool) else {
+        fail("--activity works with claude and gemini; other agents only say when they finish.")
+    }
+    if printOnly {
+        print(claudeStyleSnippet(
+            path: target.url.path, events: target.hooks.events,
+            command: target.hooks.command, hookFields: target.hooks.hookFields
+        ))
+        return
+    }
+    let root = readJSONObject(at: target.url)
+    if ifConnected, !AgentHookConfig.containsHook(in: root) {
+        print("– \(target.label) isn't connected to Lockpaw, skipped.")
+        return
+    }
+    requireCLISymlink()
+    writeJSON(AgentHookConfig.mergingActivityHooks(into: root, target.hooks), to: target.url, label: target.label)
+}
+
+/// A missing or unreadable config holds nothing of Lockpaw's, so it is never written: a
+/// write could replace a file that only failed to parse.
+func removeActivityHooks(tool: String) {
+    guard let target = activityTarget(tool) else {
+        fail("--activity works with claude and gemini.")
+    }
+    let root = readJSONObject(at: target.url)
+    guard AgentHookConfig.containsActivityHooks(in: root, target.hooks) else {
+        print("✓ No Lockpaw activity hooks in \(target.label)'s config.")
+        return
+    }
+    writeJSON(AgentHookConfig.removingActivityHooks(from: root, target.hooks), to: target.url, label: target.label)
 }
 
 func installCursorHook(printOnly: Bool) {
@@ -567,6 +655,8 @@ case "ping":
     let (own, chained) = CodexConfig.splitChain(args)
     sendPing(arguments: own, printOnly: own.contains("--print"), readsStdin: chained.isEmpty)
     if !chained.isEmpty { runChainedNotify(chained, printOnly: own.contains("--print")) }
+case "activity":
+    sendActivity(arguments: args, printOnly: args.contains("--print"))
 case "install-cli":
     installCLI()
 case "install-hook":
@@ -574,6 +664,10 @@ case "install-hook":
         fail("Usage: lockpaw install-hook <claude|codex|gemini|cursor|copilot|aider> [--print]")
     }
     let printOnly = args.contains("--print")
+    if args.contains("--activity") {
+        installActivityHooks(tool: args[1], printOnly: printOnly, ifConnected: args.contains("--if-connected"))
+        break
+    }
     switch args[1] {
     case "claude": installClaudeHook(printOnly: printOnly, presence: args.contains("--presence"))
     case "codex": installCodexHook(printOnly: printOnly)
@@ -583,6 +677,11 @@ case "install-hook":
     case "aider": installAiderHook(printOnly: printOnly)
     default: fail("Unknown tool '\(args[1])'. Use claude, codex, gemini, cursor, copilot, or aider.")
     }
+case "remove-hook":
+    guard args.count >= 2, args.contains("--activity") else {
+        fail("Usage: lockpaw remove-hook <claude|gemini> --activity")
+    }
+    removeActivityHooks(tool: args[1])
 case "--help", "-h", "help", nil:
     printUsage()
 case .some(let command):
