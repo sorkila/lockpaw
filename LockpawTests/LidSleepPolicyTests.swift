@@ -125,11 +125,21 @@ final class LidSleepUnreachableTests: XCTestCase {
             requestedBlock: true, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInterrupted))
     }
 
-    func testUnblockWithNoHelperIsAFailure() {
-        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+    func testUnblockLostToAnInvalidatedConnectionIsNotAFailure() {
+        // 1.8.1's first install still logged the error with only the interrupted code
+        // excused, so the old helper's exit arrived as something else; this is the other
+        // code with the same message.
+        XCTAssertFalse(LidSleepPolicy.reportsUnreachable(
             requestedBlock: false, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInvalid))
         XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: true, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInvalid))
+    }
+
+    func testOtherErrorsOnAnUnblockStillCount() {
+        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
             requestedBlock: false, errorDomain: "Other", errorCode: NSXPCConnectionInterrupted))
+        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: false, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionReplyInvalid))
     }
 }
 

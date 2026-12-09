@@ -186,11 +186,11 @@ final class LidSleepController: ObservableObject {
                 guard LidSleepPolicy.reportsUnreachable(
                     requestedBlock: blocked, errorDomain: nsError.domain, errorCode: nsError.code
                 ) else {
-                    logger.notice("helper restarted while answering an unblock — sleep is allowed either way")
+                    logger.notice("unblock lost its connection (\(nsError.code, privacy: .public)) — sleep is allowed either way")
                     completion?()
                     return
                 }
-                logger.error("helper unreachable: \(error.localizedDescription, privacy: .public)")
+                logger.error("helper unreachable (\(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)): \(error.localizedDescription, privacy: .public)")
                 self?.lastError = "Couldn't reach the helper."
                 if self?.requested == blocked { self?.requested = nil }
                 completion?()
