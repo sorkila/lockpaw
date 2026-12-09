@@ -9,10 +9,18 @@ private let logger = Logger(subsystem: "com.eriknielsen.lockpaw", category: "Hot
 /// issue where the main run loop doesn't process events until user interaction.
 /// The tap is a `.defaultTap` so the hotkey can be consumed rather than delivered to
 /// whatever is frontmost as well. Requires Accessibility permission.
+///
+/// The same shortcut is also registered as a Carbon hotkey. While any app holds Secure
+/// Input (Terminal with Secure Keyboard Entry on, a password field), macOS hands keystrokes
+/// to no event tap at all, so the tap alone left the shortcut dead with no message. Carbon
+/// hotkeys are matched by the system and still fire then (checked on macOS 26 with
+/// Terminal holding Secure Input). Both routes report to `HotkeyPress`, which lets one
+/// press toggle once.
 class HotkeyManager {
     private var eventTap: CFMachPort?
     private var tapThread: Thread?
     private var tapRunLoop: CFRunLoop?
+    private var carbonHotKey: EventHotKeyRef?
     private(set) var isRegistered = false
 
     func registerHotkey() {
@@ -66,9 +74,7 @@ class HotkeyManager {
                     // A held key auto-repeats; only the first press toggles (InputBlockPolicy).
                     let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
                     if InputBlockPolicy.hotkeyShouldToggle(isAutorepeat: isRepeat) {
-                        DispatchQueue.main.async {
-                            NotificationCenter.default.post(name: .toggleLockpaw, object: nil)
-                        }
+                        DispatchQueue.main.async { HotkeyPress.toggle() }
                     }
                     // Swallow it. A .listenOnly tap cannot, so the hotkey's own key used to
                     // reach the frontmost app as well — locking from a terminal with
@@ -112,6 +118,8 @@ class HotkeyManager {
         thread.start()
         tapThread = thread
 
+        registerCarbonHotkey()
+
         isRegistered = true
         logger.info("registerHotkey: complete")
     }
@@ -129,6 +137,7 @@ class HotkeyManager {
         tapRunLoop = nil
         tapThread = nil
         eventTap = nil
+        unregisterCarbonHotkey()
         isRegistered = false
         logger.info("unregisterHotkey: complete")
     }
@@ -154,4 +163,72 @@ class HotkeyManager {
     }
 
     deinit { unregisterHotkey() }
+
+    // MARK: - Carbon hotkey
+
+    private static let carbonSignature = OSType(0x4C4B_5057) // "LKPW"
+    private static var carbonHandlerInstalled = false
+    /// Between a Carbon press and its release. Guards against repeats from a held key the
+    /// way the taps' autorepeat check does.
+    private static var carbonKeyHeld = false
+
+    private func registerCarbonHotkey() {
+        Self.installCarbonHandlerIfNeeded()
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(
+            UInt32(HotkeyConfig.keyCode),
+            UInt32(HotkeyConfig.modifiers),
+            EventHotKeyID(signature: Self.carbonSignature, id: 1),
+            GetEventDispatcherTarget(),
+            0,
+            &ref
+        )
+        // A failure leaves the tap as the only route, as before: another app may own the
+        // same combination, and macOS refuses some (Option alone, Option+Shift).
+        guard status == noErr, let ref else {
+            logger.error("registerHotkey: Carbon hotkey refused (\(status, privacy: .public)) — tap only, so it won't work under Secure Input")
+            return
+        }
+        carbonHotKey = ref
+        logger.notice("registerHotkey: Carbon hotkey registered")
+    }
+
+    private func unregisterCarbonHotkey() {
+        if let carbonHotKey { UnregisterEventHotKey(carbonHotKey) }
+        carbonHotKey = nil
+        Self.carbonKeyHeld = false
+    }
+
+    private static func installCarbonHandlerIfNeeded() {
+        guard !carbonHandlerInstalled else { return }
+        var specs = [
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+        ]
+        let status = InstallEventHandler(GetEventDispatcherTarget(), { _, event, _ -> OSStatus in
+            guard let event else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            let read = GetEventParameter(
+                event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                nil, MemoryLayout<EventHotKeyID>.size, nil, &id
+            )
+            guard read == noErr, id.signature == HotkeyManager.carbonSignature else {
+                return OSStatus(eventNotHandledErr)
+            }
+            if GetEventKind(event) == UInt32(kEventHotKeyPressed) {
+                if InputBlockPolicy.hotkeyShouldToggle(isAutorepeat: HotkeyManager.carbonKeyHeld) {
+                    if IsSecureEventInputEnabled() {
+                        logger.notice("hotkey: Carbon press under Secure Input")
+                    }
+                    HotkeyPress.toggle()
+                }
+                HotkeyManager.carbonKeyHeld = true
+            } else {
+                HotkeyManager.carbonKeyHeld = false
+            }
+            return noErr
+        }, specs.count, &specs, nil, nil)
+        carbonHandlerInstalled = status == noErr
+        if status != noErr { logger.error("Carbon hotkey handler not installed (\(status, privacy: .public))") }
+    }
 }

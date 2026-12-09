@@ -112,3 +112,24 @@ final class LidSleepPolicyTests: XCTestCase {
         XCTAssertEqual(SecRequirementCreateWithString("never" as CFString, [], &requirement), errSecSuccess)
     }
 }
+
+final class LidSleepUnreachableTests: XCTestCase {
+    func testUnblockLostToAHelperRestartIsNotAFailure() {
+        XCTAssertFalse(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: false, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInterrupted))
+    }
+
+    func testBlockLostToAHelperRestartIsAFailure() {
+        // The block is what keeps the Mac awake with the lid shut; losing it must show.
+        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: true, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInterrupted))
+    }
+
+    func testUnblockWithNoHelperIsAFailure() {
+        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: false, errorDomain: NSCocoaErrorDomain, errorCode: NSXPCConnectionInvalid))
+        XCTAssertTrue(LidSleepPolicy.reportsUnreachable(
+            requestedBlock: false, errorDomain: "Other", errorCode: NSXPCConnectionInterrupted))
+    }
+}
+

@@ -181,9 +181,17 @@ final class LidSleepController: ObservableObject {
         // would otherwise sleep the Mac with the setting on and "Ready".
         let proxy = helperProxy { [weak self] error in
             Task { @MainActor in
+                self?.sleepHeld = false
+                let nsError = error as NSError
+                guard LidSleepPolicy.reportsUnreachable(
+                    requestedBlock: blocked, errorDomain: nsError.domain, errorCode: nsError.code
+                ) else {
+                    logger.notice("helper restarted while answering an unblock — sleep is allowed either way")
+                    completion?()
+                    return
+                }
                 logger.error("helper unreachable: \(error.localizedDescription, privacy: .public)")
                 self?.lastError = "Couldn't reach the helper."
-                self?.sleepHeld = false
                 if self?.requested == blocked { self?.requested = nil }
                 completion?()
             }

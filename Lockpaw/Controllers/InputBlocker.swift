@@ -12,7 +12,6 @@ class InputBlocker {
     /// stay swallowed — the dialog can sit open indefinitely (#18). Read by the tap
     /// callback, which runs on the main run loop that installed it, so no locking.
     var gesturesOnly = false
-    private static let inputQueue = DispatchQueue(label: "com.eriknielsen.lockpaw.input", qos: .userInteractive)
 
     /// Cached hotkey values — read once, used in the event tap callback
     /// to avoid hitting UserDefaults on every keystroke.
@@ -139,9 +138,7 @@ class InputBlocker {
                         // A held key auto-repeats; only the first press toggles (InputBlockPolicy).
                         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
                         if InputBlockPolicy.hotkeyShouldToggle(isAutorepeat: isRepeat) {
-                            InputBlocker.inputQueue.async {
-                                NotificationCenter.default.post(name: .toggleLockpaw, object: nil)
-                            }
+                            DispatchQueue.main.async { HotkeyPress.toggle() }
                         }
                         return nil
                     }

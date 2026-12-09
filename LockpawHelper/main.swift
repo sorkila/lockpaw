@@ -51,11 +51,16 @@ final class HelperService: NSObject, SleepHelperProtocol {
     }
 
     /// Only while idle: exiting is safe then (nothing to clear), and the relaunch picks up
-    /// the binary an update put on disk.
+    /// the binary an update put on disk. Not straight away: the reply just handed to XPC
+    /// goes out asynchronously, and exiting in the same breath lost it, so the app logged
+    /// "helper unreachable" once after every update.
     private func exitIfReplaced() {
         guard !blocker.isBlocked, let launchedAs, let now = ExecutableIdentity.current(), now != launchedAs else { return }
-        logger.notice("binary replaced by an update — exiting so launchd relaunches it")
-        exit(0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [blocker] in
+            guard !blocker.isBlocked else { return }
+            logger.notice("binary replaced by an update — exiting so launchd relaunches it")
+            exit(0)
+        }
     }
 }
 

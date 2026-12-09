@@ -116,9 +116,10 @@ class OverlayWindowManager {
         if kioskKeyMonitor == nil {
             kioskKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 // The unlock hotkey still works with the field focused: secure input hides
-                // it from the hotkey tap, so it is recognised here instead.
+                // it from the hotkey tap, so it is recognised here (and by the Carbon
+                // hotkey; HotkeyPress lets the first of the two through).
                 if HotkeyConfig.matches(keyCode: Int(event.keyCode), modifierFlags: event.modifierFlags) {
-                    NotificationCenter.default.post(name: .toggleLockpaw, object: nil)
+                    HotkeyPress.toggle()
                     return nil
                 }
                 return PasswordEntryPolicy.swallowsKeyEquivalent(modifiers: event.modifierFlags) ? nil : event

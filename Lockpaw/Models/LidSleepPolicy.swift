@@ -6,6 +6,15 @@ import Foundation
 /// open it to the lock screen" — not a general keep-awake toggle. And never against the
 /// machine's own interest: a hot Mac in a closed bag, or a battery about to run flat, sleeps.
 enum LidSleepPolicy {
+    /// Whether a failed request means the helper couldn't be reached. An unblock whose reply
+    /// was lost because the helper restarted (`NSXPCConnectionInterrupted`) did what it asked
+    /// for: the helper clears the block as it starts. An updated helper quits after the
+    /// first unblock it answers, so treating that as a failure showed "Couldn't reach the
+    /// helper" after every update.
+    static func reportsUnreachable(requestedBlock: Bool, errorDomain: String, errorCode: Int) -> Bool {
+        requestedBlock || !(errorDomain == NSCocoaErrorDomain && errorCode == NSXPCConnectionInterrupted)
+    }
+
     /// At or below this on battery, sleep is allowed again.
     static let batteryFloor = 20
     /// Hysteresis: once cut off for battery, blocking resumes only at this level (or on AC),

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-09
+
+### Fixed
+
+- The shortcut works while another app has Secure Input on. Terminal with Secure Keyboard Entry turned on, or any password field in front, turns it on, and macOS then hides every keystroke from the way Lockpaw listened for the shortcut. So ⌘⇧L did nothing, with no message, until you left that app. Lockpaw now also registers the shortcut with macOS directly, and that still works under Secure Input. One press still locks or unlocks once.
+- Lid-closed mode no longer says "Couldn't reach the helper" after an update. The helper restarts to pick up its new version and used to quit before its answer reached Lockpaw. Sleep was never affected.
+
 ## [1.8.0] - 2026-12-09
 
 ### Added
