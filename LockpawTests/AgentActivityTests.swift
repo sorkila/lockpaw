@@ -139,6 +139,25 @@ final class AgentActivityTests: XCTestCase {
         XCTAssertEqual(activity.activeSessions(at: at(AgentActivity.staleAfter)), 0)
     }
 
+    func testLiveSessions_sayWhatHoldsEachOne() {
+        var activity = AgentActivity()
+        activity.record(.toolStarted, agent: "Claude Code", sessionID: "8866e876-36f0-4c16", at: t0)
+        activity.record(.waiting, agent: "Gemini CLI", sessionID: "b", at: at(30))
+        activity.record(.turnStarted, agent: nil, sessionID: "c", at: at(60))
+        activity.record(.turnStarted, agent: "Claude Code", sessionID: "gone", at: t0)
+        activity.record(.finished, agent: "Claude Code", sessionID: "gone", at: t0)
+
+        let lines = activity.liveSessions(at: at(90)).map(\.line)
+        XCTAssertEqual(lines, [
+            "Claude Code 8866e876: 1 tool call(s) open, quiet 90s",
+            "Gemini CLI b: waiting, quiet 60s",
+            "- c: working, quiet 30s",
+        ])
+        XCTAssertEqual(activity.liveSessions(at: at(90)).count, activity.activeSessions(at: at(90)))
+        XCTAssertTrue(activity.liveSessions(at: at(60 + AgentActivity.staleAfter)).allSatisfy { $0.sessionID != "c" },
+                      "stale sessions drop out of the log exactly when they stop holding the Mac")
+    }
+
     func testWaitingOnTheUser_holdsForHours_untilWorkResumes() {
         var activity = AgentActivity()
         activity.record(.toolStarted, agent: "Claude Code", sessionID: "a", at: t0)

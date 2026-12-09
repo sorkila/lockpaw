@@ -141,6 +141,39 @@ struct AgentActivity {
         sessions.values.filter { Self.isLive($0, at: now) }.count
     }
 
+    /// What one tracked session looks like right now, for the log: why the Mac is held.
+    struct SessionSummary: Equatable {
+        let agent: String?
+        let sessionID: String
+        let openTools: Int
+        let waiting: Bool
+        let quietFor: TimeInterval
+
+        /// One short line: agent, the session id's first 8 characters, what holds it, and
+        /// how long since its last report. Nothing else is logged about a session.
+        var line: String {
+            let holds = waiting ? "waiting" : openTools > 0 ? "\(openTools) tool call(s) open" : "working"
+            return "\(agent ?? "-") \(sessionID.prefix(8)): \(holds), quiet \(Int(quietFor))s"
+        }
+    }
+
+    /// The live sessions, oldest report first. Same liveness rule as `activeSessions`.
+    func liveSessions(at now: Date) -> [SessionSummary] {
+        sessions
+            .filter { Self.isLive($0.value, at: now) }
+            .map { key, session in
+                let parts = key.split(separator: "/", maxSplits: 1).map(String.init)
+                return SessionSummary(
+                    agent: parts.first == "-" ? nil : parts.first,
+                    sessionID: parts.count > 1 ? parts[1] : key,
+                    openTools: session.openTools,
+                    waiting: session.waiting,
+                    quietFor: now.timeIntervalSince(session.lastSeen)
+                )
+            }
+            .sorted { $0.quietFor > $1.quietFor }
+    }
+
     private mutating func prune(at now: Date) {
         sessions = sessions.filter { Self.isLive($0.value, at: now) }
     }

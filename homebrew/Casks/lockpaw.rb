@@ -1,6 +1,6 @@
 cask "lockpaw" do
-  version "1.7.3"
-  sha256 "53e725e2536bd109e8941733ec074d6f4b5489dbefb565311e7a8c18f47dcd76"
+  version "1.8.0"
+  sha256 "b6f74d1df301d16df37260ee857c071d1b6571869325435a7ac9e87294d43d47"
 
   url "https://github.com/sorkila/lockpaw/releases/download/v#{version}/Lockpaw.dmg"
   name "Lockpaw"

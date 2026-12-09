@@ -23,6 +23,8 @@ final class AgentSleepController {
     private var observers: [Any] = []
     private var mouseMonitors: [Any] = []
     private var lastPresence = Date.distantPast
+    private var lastStatus: String?
+    private var lastPresenceLog = Date.distantPast
     private var releaseHolds: (() -> Void)?
     private var restoreHolds: (() -> Void)?
 
@@ -58,7 +60,13 @@ final class AgentSleepController {
 
     private func notePresence() {
         guard locked else { return }
-        policyState = AgentSleepPolicy.notingPresence(policyState, now: Date())
+        let now = Date()
+        let next = AgentSleepPolicy.notingPresence(policyState, now: now)
+        if next != policyState, now.timeIntervalSince(lastPresenceLog) >= 60 {
+            lastPresenceLog = now
+            logger.notice("someone is at the Mac: quiet spell restarted")
+        }
+        policyState = next
     }
 
     /// The pointer moving or clicking over the lock screen is someone at the Mac too.
@@ -101,6 +109,8 @@ final class AgentSleepController {
         restoreHolds = restore
         locked = true
         policyState = AgentSleepPolicy.State()
+        lastStatus = nil
+        logger.notice("lock began: setting \(self.enabled ? "on" : "off", privacy: .public), delay \(Int(self.delay / 60), privacy: .public) min")
         startMouseMonitors()
         evaluate()
         timer?.invalidate()
@@ -110,7 +120,9 @@ final class AgentSleepController {
     }
 
     func lockEnded() {
+        if locked { logger.notice("lock ended") }
         locked = false
+        lastStatus = nil
         stopMouseMonitors()
         timer?.invalidate()
         timer = nil
@@ -122,6 +134,9 @@ final class AgentSleepController {
     // MARK: - Policy
 
     private func record(_ report: AgentActivity.Report) {
+        if locked, report.event == .finished || report.event == .ended || report.event == .waiting {
+            logger.notice("\(report.agent ?? "-", privacy: .public) \(report.sessionID.prefix(8), privacy: .public): \(String(describing: report.event), privacy: .public)")
+        }
         activity.record(report, at: Date())
         if locked { evaluate() }
     }
@@ -137,21 +152,51 @@ final class AgentSleepController {
             delay: delay
         )
         policyState = next
+        if locked { logStatusChange(activeSessions: activity.liveSessions(at: now), now: now) }
 
         switch action {
         case .none:
             break
         case .sleep:
-            logger.notice("every tracked agent session has finished — sleeping")
+            logger.notice("every tracked agent session has finished: releasing holds, then sleeping")
             releaseHolds?()
             LidSleepController.shared.setReleasedForAgents(true) {
                 Self.sleepNow()
             }
         case .restoreHolds:
-            logger.notice("agent work resumed (or the setting was turned off) — holding sleep off again")
+            logger.notice("agent work resumed (or the setting was turned off): holding sleep off again")
             restoreHolds?()
             LidSleepController.shared.setReleasedForAgents(false)
         }
+    }
+
+    /// While locked, one notice line each time the reason the Mac is (or isn't) asleep
+    /// changes: a session starting or finishing, the quiet spell starting, sleep. Tool calls
+    /// coming and going inside a session don't change it, so a busy agent logs nothing.
+    private func logStatusChange(activeSessions sessions: [AgentActivity.SessionSummary], now: Date) {
+        let status: String
+        if !enabled {
+            status = "setting off"
+        } else if !sessions.isEmpty {
+            status = "held awake by \(sessions.count) session(s)"
+        } else if !policyState.sawWork {
+            status = "no tracked agent has worked during this lock: staying awake"
+        } else if policyState.released {
+            status = "sleep requested; holds stay released until an agent works again"
+        } else if let since = policyState.idleSince {
+            let at = since.addingTimeInterval(delay)
+            status = "every tracked session has finished: quiet since \(Self.clock(since)), sleep at \(Self.clock(at))"
+        } else {
+            status = "idle"
+        }
+        guard status != lastStatus else { return }
+        lastStatus = status
+        let detail = sessions.map(\.line).joined(separator: "; ")
+        logger.notice("\(status, privacy: .public)\(detail.isEmpty ? "" : " [\(detail)]", privacy: .public)")
+    }
+
+    private static func clock(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .standard)
     }
 
     /// The console user may ask for sleep. Forced sleep overrides idle-sleep assertions,
@@ -159,11 +204,15 @@ final class AgentSleepController {
     private static func sleepNow() {
         let port = IOPMFindPowerManagement(mach_port_t(MACH_PORT_NULL))
         guard port != 0 else {
-            logger.error("IOPMFindPowerManagement failed — can't request sleep")
+            logger.error("IOPMFindPowerManagement failed: can't request sleep")
             return
         }
         let result = IOPMSleepSystem(port)
         IOServiceClose(port)
-        if result != kIOReturnSuccess { logger.error("IOPMSleepSystem failed: \(result)") }
+        if result != kIOReturnSuccess {
+            logger.error("IOPMSleepSystem failed: \(result, privacy: .public)")
+        } else {
+            logger.notice("IOPMSleepSystem accepted")
+        }
     }
 }
